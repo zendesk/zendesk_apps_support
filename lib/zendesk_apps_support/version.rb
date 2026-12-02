@@ -1,3 +1,3 @@
 module ZendeskAppsSupport
-  VERSION = '4.52.4'
+  VERSION = '4.52.5'
 end
