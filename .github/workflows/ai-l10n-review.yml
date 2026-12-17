@@ -1,0 +1,78 @@
+name: AI Localization Review
+
+on:
+  issue_comment:
+    types: [created, edited]
+  pull_request_review_comment:
+    types: [created, edited]
+  pull_request:
+    types: [opened, synchronize]
+    paths:
+      - 'config/locales/translations/zendesk_apps_support.yml'
+
+permissions:
+  # id-token: write is required for auth-ai-gateway to retrieve an OIDC token.
+  id-token: write
+  contents: read
+  pull-requests: write
+  issues: read
+
+concurrency:
+  # Group per pull request, not by github.ref. On issue_comment, GITHUB_REF is
+  # the default branch, so every pull request in the repository would share one
+  # group and commands on unrelated pull requests would cancel each other.
+  # issue_comment carries issue.number, pull_request_review_comment carries
+  # pull_request.number.
+  group: ${{ github.workflow }}-${{ github.event.issue.number || github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  ai-localization-review:
+    name: AI localization review
+    # Runs automatically when a pull request that touches a configured
+    # translation path is opened, and on demand when a developer posts
+    # /ai-localization-review on a pull request. The comment branch requires
+    # the comment to be on a pull request — issue.pull_request for
+    # issue_comment and pull_request for pull_request_review_comment — so a
+    # command left on a plain issue does not trigger a review.
+    if: >
+      github.event_name == 'pull_request' ||
+      ((github.event.issue.pull_request || github.event.pull_request) &&
+        startsWith(github.event.comment.body, '/ai-localization-review'))
+    runs-on: [self-hosted, zendesk-stable]
+    steps:
+      # Authenticates to the AI gateway over OIDC and exports OPENAI_API_KEY for
+      # the review step, so no long-lived API key secret is needed.
+      - uses: zendesk/auth-ai-gateway@v1
+      - uses: zendesk/ai-localization-review@v1.1.0
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          openai-api-key: ${{ env.OPENAI_API_KEY }}
+          gpt-model: "gpt-5.4"
+          gpt-url: "https://ai-gateway.zende.sk/v1/chat/completions"
+          auto-ai-review: true
+          translation-paths: "config/locales/translations"
+
+      # Tag the pull request once the review has run.
+      - name: Add ai-l10n-review label
+        uses: actions/github-script@v9
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
+        with:
+          script: |
+            const labels = ${{ toJSON(github.event.pull_request.labels) }} ?? []
+            const hasLabel = labels.map(label => label.name).includes("ai-l10n-review")
+            if (!hasLabel) {
+              await github.rest.issues.createLabel({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                name: "ai-l10n-review"
+              }).catch(() => true)
+              await github.rest.issues.addLabels({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: Number(process.env.PR_NUMBER),
+                labels: ["ai-l10n-review"]
+              })
+            }
